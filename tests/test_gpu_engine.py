@@ -1,6 +1,6 @@
 import pytest
-from test_engine import ConstantTracker, SyntheticDataset, NUM_FRAMES
-from test_gpu_profiler import nvml, NVMLError
+from tests.test_engine import ConstantTracker, SyntheticDataset, NUM_FRAMES
+from tests.test_gpu_profiler import nvml, NVMLError
 from eovot.benchmark.engine import BenchmarkEngine, BenchmarkResult
 from eovot.profiling.gpu import GPUProfiler
 from eovot.profiling.device_sim import DeviceSimulator
