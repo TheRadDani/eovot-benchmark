@@ -24,6 +24,7 @@ setup(
     extras_require={
         "torch": ["torch>=1.13"],
         "onnx": ["onnxruntime>=1.14"],
+        "gpu": ["pynvml>=11.0"],
     },
     entry_points={
         "console_scripts": [

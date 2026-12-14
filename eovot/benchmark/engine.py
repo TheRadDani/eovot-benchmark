@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+import warnings
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Union
 
@@ -12,6 +13,7 @@ import numpy as np
 from ..datasets.base import BaseDataset, Sequence
 from ..metrics.accuracy import AccuracyMetrics, MetricsEngine
 from ..profiling.energy import EnergyProfiler, EnergyResult
+from ..profiling.gpu import GPUProfiler, GPUProfilingResult, GPUNotAvailableError, aggregate_gpu
 from ..profiling.profiler import Profiler, ProfilingResult
 from ..trackers.base import BaseTracker
 
@@ -26,6 +28,8 @@ class SequenceResult:
     center_distances: Optional[np.ndarray] = None  # shape (N,)  — per-frame centre-distance (px)
     energy: Optional[EnergyResult] = None          # energy estimate; None when TDP not configured
     accuracy_metrics: Optional[AccuracyMetrics] = None  # success AUC, precision AUC
+
+    gpu_profiling: Optional[GPUProfilingResult] = None
 
     @property
     def mean_iou(self) -> float:
@@ -54,6 +58,10 @@ class BenchmarkResult:
     tracker_name: str
     dataset_name: str
     sequence_results: List[SequenceResult] = field(default_factory=list)
+
+    @property
+    def gpu_profiling(self) -> Optional[GPUProfilingResult]:
+        return aggregate_gpu(self.tracker_name, (r.gpu_profiling for r in self.sequence_results))
 
     @property
     def mean_iou(self) -> float:
@@ -143,6 +151,9 @@ class BenchmarkResult:
         e_frame = self.mean_energy_per_frame_mj
         if e_frame is not None:
             d["mean_energy_per_frame_mj"] = round(e_frame, 4)
+        gpu = self.gpu_profiling
+        if gpu is not None:
+            d["gpu_profiling"] = asdict(gpu)
         return d
 
     def to_dict(self) -> Dict:
@@ -186,6 +197,8 @@ class BenchmarkResult:
                 entry["ious"] = [round(float(v), 6) for v in r.ious]
             if r.center_distances is not None and len(r.center_distances) > 0:
                 entry["center_distances"] = [round(float(v), 3) for v in r.center_distances]
+            if r.gpu_profiling is not None:
+                entry["gpu_profiling"] = asdict(r.gpu_profiling)
             sequences.append(entry)
         return {"summary": self.summary(), "sequences": sequences}
 
@@ -328,6 +341,7 @@ class BenchmarkResult:
                     center_distances=dists,
                     energy=energy,
                     accuracy_metrics=accuracy,
+                    gpu_profiling=GPUProfilingResult(**seq["gpu_profiling"]) if seq.get("gpu_profiling") is not None else None,
                 )
             )
 
@@ -357,8 +371,11 @@ class BenchmarkEngine:
             laptop).  Default: ``None`` (energy profiling disabled).
     """
 
-    def __init__(self, verbose: bool = True, tdp_watts: Optional[float] = None) -> None:
+    def __init__(self, verbose: bool = True, tdp_watts: Optional[float] = None,
+                 gpu_profiler: Optional[GPUProfiler] = None) -> None:
         self.verbose = verbose
+        self._gpu_profiler = gpu_profiler
+        self._gpu_failed = False
         self._metrics = MetricsEngine()
         self._profiler = Profiler()
         self._energy_profiler: Optional[EnergyProfiler] = (
@@ -373,6 +390,7 @@ class BenchmarkEngine:
         max_sequences: Optional[int] = None,
     ) -> BenchmarkResult:
         """Evaluate *tracker* on every sequence in *dataset*."""
+        self._gpu_failed = False
         result = BenchmarkResult(tracker_name=tracker.name, dataset_name=dataset_name)
         n = min(len(dataset), max_sequences) if max_sequences is not None else len(dataset)
 
@@ -411,6 +429,10 @@ class BenchmarkEngine:
         if self._energy_profiler is not None:
             self._energy_profiler.reset()
 
+        gpu = None if self._gpu_failed else self._gpu_profiler
+        if gpu is not None:
+            gpu.reset()
+
         frames = list(seq)
         gt = seq.ground_truth
         preds: List = []
@@ -420,6 +442,13 @@ class BenchmarkEngine:
                 tracker.initialize(frame, seq.init_bbox)
                 preds.append(seq.init_bbox)
             else:
+                if gpu is not None:
+                    try:
+                        gpu.start_frame()
+                    except GPUNotAvailableError as exc:
+                        warnings.warn(f"GPU profiling disabled: {exc}", RuntimeWarning)
+                        self._gpu_failed = True
+                        gpu = None
                 self._profiler.start_frame()
                 if self._energy_profiler is not None:
                     self._energy_profiler.start_frame()
@@ -427,6 +456,13 @@ class BenchmarkEngine:
                 self._profiler.end_frame()
                 if self._energy_profiler is not None:
                     self._energy_profiler.end_frame()
+                if gpu is not None:
+                    try:
+                        gpu.end_frame()
+                    except GPUNotAvailableError as exc:
+                        warnings.warn(f"GPU profiling disabled: {exc}", RuntimeWarning)
+                        self._gpu_failed = True
+                        gpu = None
                 preds.append(bbox)
 
         preds_arr = np.array(preds, dtype=np.float64)
@@ -458,4 +494,5 @@ class BenchmarkEngine:
             center_distances=dists,
             energy=energy,
             accuracy_metrics=accuracy,
+            gpu_profiling=gpu.summary(tracker.name) if gpu is not None else None,
         )
