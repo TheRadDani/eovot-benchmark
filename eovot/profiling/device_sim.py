@@ -53,6 +53,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from .profiler import ProfilingResult
+from .gpu import GPUProfilingResult
 
 
 # ---------------------------------------------------------------------------
@@ -215,6 +216,8 @@ class DeviceSimResult:
     effective_speed_factor: float
     estimated_energy_mj_per_frame: float
     notes: str = ""
+    measured_gpu_power_w: Optional[float] = None
+    measured_gpu_energy_mj_per_frame: Optional[float] = None
 
     def __str__(self) -> str:
         mem_flag = "OK" if self.fits_in_memory else "OOM!"
@@ -332,6 +335,7 @@ class DeviceSimulator:
         result: ProfilingResult,
         device_name: str,
         sustained_seconds: float = 0.0,
+        gpu_profiling: Optional[GPUProfilingResult] = None,
     ) -> DeviceSimResult:
         """Project one ProfilingResult onto a target device.
 
@@ -371,6 +375,7 @@ class DeviceSimulator:
             * 1_000.0  # W·s → mJ
         )
 
+        gpu = gpu_profiling if device_name in ("jetson_nano", "jetson_xnx") else None
         return DeviceSimResult(
             device_name=profile.name,
             display_name=profile.display_name,
@@ -387,6 +392,8 @@ class DeviceSimulator:
             effective_speed_factor=effective_factor,
             estimated_energy_mj_per_frame=est_energy_mj,
             notes=profile.notes,
+            measured_gpu_power_w=gpu.mean_gpu_power_w if gpu is not None else None,
+            measured_gpu_energy_mj_per_frame=gpu.energy_per_frame_mj if gpu is not None else None,
         )
 
     def simulate_all(
@@ -394,6 +401,7 @@ class DeviceSimulator:
         result: ProfilingResult,
         sustained_seconds: float = 0.0,
         device_names: Optional[List[str]] = None,
+        gpu_profiling: Optional[GPUProfilingResult] = None,
     ) -> List[DeviceSimResult]:
         """Simulate across all (or a subset of) registered devices.
 
@@ -409,7 +417,7 @@ class DeviceSimulator:
         """
         targets = device_names if device_names is not None else self.list_devices()
         results = [
-            self.simulate(result, name, sustained_seconds) for name in targets
+            self.simulate(result, name, sustained_seconds, gpu_profiling) for name in targets
         ]
         results.sort(key=lambda r: r.estimated_fps, reverse=True)
         return results
